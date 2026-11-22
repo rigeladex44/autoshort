@@ -23,6 +23,8 @@ import { normalizeLink, normalizeUrl, normalizeSlug, linkState, csvCell } from '
   let platformDomain = location.host;
   let pollTimer = null;
   let domainsLoadedFor = null;
+  let domainsLoading = null;
+  let dataLoadedFor = null;
   let vercelConnected = false;
   let backendReady = Promise.resolve();
   let syncPromise = null;
@@ -239,7 +241,7 @@ import { normalizeLink, normalizeUrl, normalizeSlug, linkState, csvCell } from '
     try {
       const config=await api('/api/config');cloudMode=config.configured;configState='ready';
       googleEnabled=config.googleEnabled===true;platformDomain=config.platformDomain||location.host;
-      if(cloudMode){links=[];clicksHistory=[];currentUser=config.user||null;adminConnected=Boolean(currentUser);}
+      if(cloudMode){links=[];clicksHistory=[];dataLoadedFor=null;currentUser=config.user||null;adminConnected=Boolean(currentUser);}
       else{currentUser=null;adminConnected=false;loadStoredData();}
       customDomain=config.customDomain||platformDomain;
       updateSettingsState();updateAdminUI();updateDomainDisplays();renderAll();renderAuthForm();
@@ -249,19 +251,19 @@ import { normalizeLink, normalizeUrl, normalizeSlug, linkState, csvCell } from '
       // Email needs the account session, not link analytics or hosting-domain access.
       if(currentView==='mail')mailUI?.open();
       if(currentView==='domains' && location.hash==='#email-domains')mailUI?.openDomains();
-      if(cloudMode&&currentUser)await syncWithBackend().catch(error=>showToast(error.message,'warning'));
-      else status(cloudMode?'Belum masuk':'Mode Lokal');
       if(currentView==='domains' && location.hash!=='#email-domains')openShortlinkDomains().catch(error=>{document.getElementById('domainStatus').textContent=error.message;});
+      if(cloudMode&&currentUser)await syncWithBackend(config).catch(error=>showToast(error.message,'warning'));
+      else status(cloudMode?'Belum masuk':'Mode Lokal');
     }catch(error){configState='error';mailUI?.reset();status('Server tidak terhubung');const notice=document.getElementById('storageNotice');notice.hidden=false;notice.textContent='Server tidak dapat dimuat. Periksa koneksi dan muat ulang.';throw error;}
     if(!pollTimer)pollTimer=setInterval(()=>{if(cloudMode&&currentUser&&!document.hidden&&!saving)syncWithBackend().catch(()=>{});},15000);
   }
-  async function syncWithBackend() {
+  async function syncWithBackend(initialConfig = null) {
     if (!cloudMode || !currentUser) return;
     if (syncPromise) return syncPromise;
     const pending = (async () => {
       const accountId=currentUser.id;
       try {
-        const [linkData, clickData, domainData] = await Promise.all([api('/api/links'), api('/api/analytics'), api('/api/config')]);
+        const [linkData, clickData, domainData] = await Promise.all([api('/api/links'), api('/api/analytics'), initialConfig || api('/api/config')]);
         if(currentUser?.id!==accountId)return;
         if(domainData.user?.id!==accountId){clearAccountData();location.reload();return;}
         if (customDomain !== (domainData.customDomain || platformDomain)) {
@@ -270,12 +272,11 @@ import { normalizeLink, normalizeUrl, normalizeSlug, linkState, csvCell } from '
         }
         links = linkData.links || [];
         clicksHistory = clickData.recentClicks || [];
-        const firstAdminSync = domainsLoadedFor !== accountId;
+        dataLoadedFor = accountId;
         adminConnected = true;
         updateAdminUI();
         saveLocalLinks(); saveLocalClicks(); renderAll();
         updateDomainControls();
-        if (firstAdminSync) await loadDomainManager().then(()=>{if(currentUser?.id===accountId)domainsLoadedFor=accountId;}).catch(error => { document.getElementById('vercelIntegrationStatus').textContent = error.message; });
         if(currentUser?.id!==accountId)return;
         document.getElementById('btnExportJsonBackup').disabled = false;
         document.getElementById('accountSessionStatus').textContent = 'Anda masuk. Tautan, statistik, dan pengaturan tersimpan di akun Anda.';
@@ -382,7 +383,7 @@ import { normalizeLink, normalizeUrl, normalizeSlug, linkState, csvCell } from '
         if (active) tab.setAttribute('aria-current', 'page'); else tab.removeAttribute('aria-current');
       }
       if (emailDomains) mailUI?.openDomains();
-      else backendReady.then(() => openShortlinkDomains()).catch(error => { document.getElementById('domainStatus').textContent=error.message; });
+      else openShortlinkDomains().catch(error => { document.getElementById('domainStatus').textContent=error.message; });
     } else if (viewName === 'settings') {
       if (views.settings) views.settings.style.display = 'block';
       if (topTitle) topTitle.textContent = 'Pengaturan';
@@ -934,7 +935,8 @@ import { normalizeLink, normalizeUrl, normalizeSlug, linkState, csvCell } from '
 
   // Home always summarizes all loaded data, independently from analytics filters.
   function renderHome() {
-    const ready = !cloudMode || adminConnected;
+    const ready = !cloudMode || (adminConnected && dataLoadedFor === currentUser?.id);
+    document.getElementById('viewHome').setAttribute('aria-busy',String(cloudMode&&adminConnected&&!ready));
     const put = (id,value) => { document.getElementById(id).textContent = ready ? value.toLocaleString('id-ID') : '—'; };
     put('homeTotalLinks', links.length);
     put('homeTotalClicks', links.reduce((sum,link)=>sum+(Number(link.clicks)||0),0));
@@ -945,7 +947,8 @@ import { normalizeLink, normalizeUrl, normalizeSlug, linkState, csvCell } from '
     recentLinks.replaceChildren();activity.replaceChildren();
     if (!ready) {
       for(const container of [recentLinks,activity]) {
-        const message=document.createElement(container===activity?'li':'p');message.className='home-empty';message.append('Masuk ke akun Anda untuk melihat data cloud. ');
+        const message=document.createElement(container===activity?'li':'p');message.className='home-empty';message.append(adminConnected ? 'Memuat data akun…' : 'Masuk ke akun Anda untuk melihat data cloud. ');
+        if(adminConnected){container.append(message);continue;}
         const login=document.createElement('a');login.href='#login';login.textContent='Masuk akun';message.append(login);container.append(message);
       }
       return;
@@ -1321,15 +1324,21 @@ import { normalizeLink, normalizeUrl, normalizeSlug, linkState, csvCell } from '
     document.getElementById('authForm').onsubmit=async event=>{
       event.preventDefault();const button=document.getElementById('btnAuthSubmit');button.disabled=true;
       const password=document.getElementById('authPasswordInput'),confirmation=document.getElementById('authConfirmInput'),message=document.getElementById('authMessage');
+      message.textContent='Memeriksa akun…';
       try{
         if(['signup','reset'].includes(authMode)&&password.value!==confirmation.value)throw new Error('Konfirmasi password belum sama.');
         const action=authMode==='reset'?'password':authMode;
         const result=await api('/api/auth?action='+action,{method:'POST',body:JSON.stringify({email:document.getElementById('authEmailInput').value,password:password.value})});
-        if(result.user){clearAccountData();currentUser=result.user;adminConnected=true;notifyAuthChange();await fetchBackendConfig();location.hash='#home';}
+        if(result.user){
+          clearAccountData();currentUser=result.user;adminConnected=true;cloudMode=true;configState='loading';
+          notifyAuthChange();updateAdminUI();renderAll();status('Memuat data akun…');location.hash='#home';
+          // Authentication is complete; configuration and dashboard data may finish in the background.
+          backendReady=fetchBackendConfig();backendReady.catch(error=>showToast(error.message,'warning'));
+        }
         else if(authMode==='reset'){message.textContent='Password berhasil diperbarui.';showToast('Password berhasil diperbarui.','success');location.hash='#settings';}
         else message.textContent=result.message||'Periksa email Anda untuk melanjutkan.';
       }catch(error){message.textContent=error.message;}
-      finally{password.value='';confirmation.value='';resetPasswordVisibility();button.disabled=false;}
+      finally{password.value='';confirmation.value='';resetPasswordVisibility();button.disabled=!cloudMode||configState!=='ready';}
     };
 
     // Settings: Backup JSON
@@ -1509,7 +1518,7 @@ import { normalizeLink, normalizeUrl, normalizeSlug, linkState, csvCell } from '
     const notice=document.getElementById('storageNotice');notice.hidden=cloudMode&&adminConnected;notice.replaceChildren();
     const message=document.createElement('span');message.textContent=cloudMode?'Masuk untuk mengakses tautan dan statistik pribadi Anda.':'Mode lokal · Tautan disimpan di browser ini.';notice.append(message);
     if(cloudMode&&!adminConnected){const link=document.createElement('a');link.href='#login';link.textContent='Masuk / Daftar';notice.append(link);}
-    for(const id of ['btnHomeCreate','btnOpenCreateModal','btnSidebarCreateLink','btnSaveModalLink'])document.getElementById(id).disabled=cloudMode&&!adminConnected;
+    for(const id of ['btnHomeCreate','btnOpenCreateModal','btnSidebarCreateLink','btnSaveModalLink'])document.getElementById(id).disabled=cloudMode&&(!adminConnected||configState!=='ready');
     document.getElementById('userNameLabel').textContent=currentUser?.email||'Ruang kerja Anda';
     document.getElementById('userRoleLabel').textContent=cloudMode?(adminConnected?'Akun pribadi':'Belum masuk'):'Mode lokal';
     document.getElementById('accountSignedOut').hidden=adminConnected;
@@ -1521,7 +1530,7 @@ import { normalizeLink, normalizeUrl, normalizeSlug, linkState, csvCell } from '
   }
   function clearAccountData() {
     mailUI?.reset();
-    syncPromise=null;domainsLoadedFor=null;currentUser=null;adminConnected=false;links=[];clicksHistory=[];selectedLinkId=null;searchTerm='';activeLinkFilter='all';vercelConnected=false;customDomain=platformDomain;
+    syncPromise=null;domainsLoadedFor=null;domainsLoading=null;dataLoadedFor=null;currentUser=null;adminConnected=false;links=[];clicksHistory=[];selectedLinkId=null;searchTerm='';activeLinkFilter='all';vercelConnected=false;customDomain=platformDomain;
     document.getElementById('searchInput').value='';document.getElementById('domainList').replaceChildren();document.getElementById('domainDetails').hidden=true;
     document.getElementById('linkDetailsModal').style.display='none';document.getElementById('modalLink').style.display='none';document.body.classList.remove('modal-open');
     updateDomainDisplays();updateAdminUI();updateDomainControls();renderAll();
@@ -1572,11 +1581,19 @@ import { normalizeLink, normalizeUrl, normalizeSlug, linkState, csvCell } from '
   }
   async function loadDomainManager() {
     if (!cloudMode || !adminConnected) return;
+    const id=currentUser?.id;
+    if (domainsLoading?.id===id) return domainsLoading.promise;
+    const promise=fetchDomainManager();domainsLoading={id,promise};
+    try { await promise; } finally { if(domainsLoading?.promise===promise)domainsLoading=null; }
+  }
+  async function fetchDomainManager() {
+    if (!cloudMode || !adminConnected) return;
     const accountId=currentUser?.id;
     let result;
     try { result = await api('/api/domains'); }
     catch (error) { const message=document.getElementById('vercelIntegrationStatus');message.hidden=false;message.textContent=error.message;throw error; }
     if(currentUser?.id!==accountId)return;
+    domainsLoadedFor=accountId;
     vercelConnected = result.connected === true;
     currentSharedDomain = result.sharedDomain || '';
     const sharedSection = document.getElementById('sharedDomainOwnerSection');
@@ -1620,8 +1637,10 @@ import { normalizeLink, normalizeUrl, normalizeSlug, linkState, csvCell } from '
     }
   }
   async function openShortlinkDomains() {
-    if (!cloudMode || !currentUser || !vercelConnected || !document.getElementById('domainDetails').hidden) return;
+    if (!cloudMode || !currentUser || configState!=='ready') return;
     const accountId=currentUser.id;
+    if (domainsLoadedFor!==accountId) await loadDomainManager();
+    if (currentUser?.id!==accountId || !vercelConnected || !document.getElementById('domainDetails').hidden) return;
     const initialInput=document.getElementById('inputSettingsDomain').value;
     const domain=document.getElementById('domainList').querySelector('[data-domain]')?.dataset.domain;
     if (!domain) return;

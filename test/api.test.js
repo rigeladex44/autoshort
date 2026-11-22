@@ -433,3 +433,16 @@ test('two devices keep independent sessions and logging out one leaves the other
  assert.equal((await check(cookieA)).body.user,null);assert.equal((await check(cookieB)).body.user.id,'same-user');
  assert.ok(calls.filter(c=>c.url.includes('/logout')).every(c=>c.url.includes('scope=local')));
 });
+
+test('config reads the shared default once and keeps an unverified private domain inactive',async()=>{
+ const request=req();request.headers.authorization='Bearer header.payload.signature';
+ mock(url=>json(url.includes('/auth/v1/user')?{id:'user-a'}:url.includes('app_settings?')?[{value:'shared.example'}]:url.includes('user_settings?')?[{custom_domain:'pending.example'}]:[]));
+ const out=response();await config(request,out);assert.equal(out.code,200);assert.equal(out.body.platformDomain,'shared.example');assert.equal(out.body.customDomain,'shared.example');
+ assert.equal(calls.filter(c=>c.url.includes('app_settings?')).length,1);assert.ok(calls.some(c=>c.url.includes('user_domains?')&&c.url.includes('verified=eq.true')&&c.url.includes('user_id=eq.user-a')));
+});
+test('config preserves a verified personal default with user-scoped settings and no duplicate shared query',async()=>{
+ const request=req();request.headers.authorization='Bearer header.payload.signature';
+ mock(url=>json(url.includes('/auth/v1/user')?{id:'user-a'}:url.includes('app_settings?')?[{value:'shared.example'}]:url.includes('user_settings?')?[{custom_domain:'private.example'}]:[{domain:'private.example'}]));
+ const out=response();await config(request,out);assert.equal(out.code,200);assert.equal(out.body.customDomain,'private.example');assert.equal(out.body.platformDomain,'shared.example');
+ assert.equal(calls.filter(c=>c.url.includes('app_settings?')).length,1);assert.equal(calls.find(c=>c.url.includes('user_settings?')).options.headers.Authorization,'Bearer header.payload.signature');
+});

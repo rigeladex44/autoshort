@@ -346,6 +346,36 @@ try {
   console.log('PASS: chart summary follows date/link filters and deduplicates visitors across hours.');
   await listContext.close();console.log('PASS: stacked cards, detail isolation, copy URL, home totals, empty activity, home create action and focus restoration.');
 
+  // A completed login must reveal the dashboard before slow configuration/data requests finish.
+  const fastLoginContext=await browser.newContext({viewport:{width:390,height:900}});
+  let fastUser=null,releaseLoginConfig,releaseLoginData,hostingRequests=0,loginConfigRequests=0;
+  const loginConfigGate=new Promise(resolve=>{releaseLoginConfig=resolve;});
+  const loginDataGate=new Promise(resolve=>{releaseLoginData=resolve;});
+  await fastLoginContext.route('**/api/**',async route=>{
+    const url=new URL(route.request().url());
+    if(url.pathname==='/api/config'){loginConfigRequests++;if(fastUser)await loginConfigGate;return route.fulfill({json:{configured:true,user:fastUser,platformDomain:'shared.example',customDomain:fastUser?'private.example':''}});}
+    if(url.pathname==='/api/auth'){fastUser={id:'fast-login-user',email:'fast@example.test',isOperator:false};return route.fulfill({json:{user:fastUser}});}
+    if(url.pathname==='/api/links'){await loginDataGate;return route.fulfill({json:{links:[{id:'loaded-link',slug:'ReadyLink',destination_url:'https://example.com',short_domain:'private.example',clicks:4,is_active:true,created_at:new Date().toISOString()}]}});}
+    if(url.pathname==='/api/analytics'){await loginDataGate;return route.fulfill({json:{recentClicks:[]}});}
+    if(url.pathname==='/api/domains'){hostingRequests++;return route.fulfill({json:{connected:false,domains:[]}});}
+    return route.continue();
+  });
+  const fastLoginPage=await fastLoginContext.newPage();fastLoginPage.on('pageerror',e=>errors.push(e.message));
+  try{
+    await fastLoginPage.goto(base+'/#login');await fastLoginPage.waitForFunction(()=>!document.getElementById('btnAuthSubmit').disabled);
+    await fastLoginPage.fill('#authEmailInput','fast@example.test');await fastLoginPage.fill('#authPasswordInput','correct-password');await fastLoginPage.click('#btnAuthSubmit');
+    await fastLoginPage.locator('#viewHome').waitFor({state:'visible'});
+    assert.equal(await fastLoginPage.locator('#viewAuth').isVisible(),false);
+    assert.equal(await fastLoginPage.locator('#homeTotalLinks').textContent(),'—');
+    assert.equal(await fastLoginPage.locator('#btnHomeCreate').isDisabled(),true);
+    releaseLoginConfig();await fastLoginPage.locator('#topDomainText').filter({hasText:'private.example'}).waitFor({state:'attached'});
+    assert.equal(await fastLoginPage.locator('#homeTotalLinks').textContent(),'—');assert.equal(hostingRequests,0);
+    releaseLoginData();await fastLoginPage.locator('#homeTotalLinks').filter({hasText:'1'}).waitFor();
+    assert.equal(await fastLoginPage.locator('#homeTotalClicks').textContent(),'4');assert.equal(hostingRequests,0);assert.equal(loginConfigRequests,2);
+    await fastLoginPage.goto(base+'/#domains');await fastLoginPage.locator('#vercelIntegrationStatus').filter({hasText:'Pemasangan domain belum tersedia'}).waitFor();assert.equal(hostingRequests,1);
+  }finally{releaseLoginConfig();releaseLoginData();await fastLoginContext.close();}
+  console.log('PASS: successful login opens home before delayed config/data, private defaults remain correct, and hosting is loaded only on the Domain page.');
+
   // Email DNS loads independently while the link/hosting synchronization is still pending.
   const slowContext=await browser.newContext({viewport:{width:390,height:900}});
   let releaseConfig,releaseLinks;

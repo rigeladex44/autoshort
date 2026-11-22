@@ -12,8 +12,13 @@ export default async function handler(req, res) {
     return res.status(200).json({configured:true,domainProof:domainProof(challenge)});
   }
   try {
-    const user=cloud?await account(req,res,{optional:true}):null;
-    return res.status(200).json({ user:user?.legacy?null:publicUser(user),googleEnabled:process.env.AUTH_GOOGLE_ENABLED==='true',platformDomain:(cloud ? (await db('app_settings?key=eq.custom_domain&select=value&limit=1'))?.[0]?.value : '') || new URL(siteOrigin()).host,configured: cloud, backend: cloud ? 'supabase' : 'local',
-      customDomain: cloud && user ? await savedDomain(user) : '', requiresAuth: Boolean(process.env.ADMIN_TOKEN) || cloud });
+    const [user, settings] = cloud ? await Promise.all([
+      account(req,res,{optional:true}),
+      db('app_settings?key=eq.custom_domain&select=value&limit=1')
+    ]) : [null, []];
+    const platformDomain = settings?.[0]?.value || new URL(siteOrigin()).host;
+    const personalDomain = cloud && user ? await savedDomain(user, '') : '';
+    return res.status(200).json({ user:user?.legacy?null:publicUser(user),googleEnabled:process.env.AUTH_GOOGLE_ENABLED==='true',platformDomain,configured: cloud, backend: cloud ? 'supabase' : 'local',
+      customDomain: cloud && user ? personalDomain || platformDomain : '', requiresAuth: Boolean(process.env.ADMIN_TOKEN) || cloud });
   } catch (error) { return fail(res, error); }
 }
