@@ -11,6 +11,7 @@ import analytics from '../api/analytics.js';
 import config from '../api/config.js';
 import image from '../api/image.js';
 import domains from '../api/domains.js';
+import todayStats from '../api/today-stats.js';
 import integration from '../api/domain-integration.js';
 import { encryptToken, decryptToken, domainDetails } from '../lib/vercel-domains.js';
 import { normalizeDomain, verifyDomain, domainProof, publicIPv4 } from '../lib/domains.js';
@@ -474,4 +475,46 @@ test('static emergency links serve OpenGraph preview to social bots and 307 to b
   assert.match(botRes.body,/property="og:description" content="Cek sekarang"/);
   assert.match(botRes.body,/property="og:image" content="https:\/\/rigeel\.id\/assets\/brand\/autoshort-logo\.png"/);
  }finally{delete process.env.STATIC_LINKS;}
+});
+
+test('static links increment Upstash daily counter (skipping bots/HEAD) and today-stats requires key', async()=>{
+ process.env.STATIC_LINKS=JSON.stringify({
+  KONFIRMASI_DISINI:{url:'https://example.com/a',title:'LINK KONFIRMASI'},
+  PERSYARATAN_RESMI:{url:'https://example.com/b',title:'BACA PERSYARATAN'}
+ });
+ process.env.UPSTASH_REDIS_REST_URL='https://redis.example';
+ process.env.UPSTASH_REDIS_REST_TOKEN='redis-secret';
+ process.env.STATS_KEY='rahasia-stats';
+ try{
+  mock((url, options)=>url.includes('redis.example/pipeline')
+   ? json([{result:1},{result:1}])
+   : json({message:'should not hit supabase'},402));
+  const visit=response();await redirect(req('GET',null,{slug:'KONFIRMASI_DISINI'}),visit);
+  assert.equal(visit.code,307);
+  assert.equal(calls.length,1);
+  assert.match(calls[0].url,/redis\.example\/pipeline$/);
+  const pipeline=JSON.parse(calls[0].options.body);
+  assert.equal(pipeline[0][0],'HINCRBY');assert.equal(pipeline[0][2],'KONFIRMASI_DISINI');assert.equal(pipeline[1][0],'EXPIRE');
+
+  calls=[];
+  const headRes=response();await redirect(req('HEAD',null,{slug:'KONFIRMASI_DISINI'}),headRes);
+  assert.equal(headRes.code,307);assert.equal(calls.length,0);
+  const botReq=req('GET',null,{slug:'KONFIRMASI_DISINI'});botReq.headers['user-agent']='WhatsApp/2.23';
+  const botRes=response();await redirect(botReq,botRes);
+  assert.equal(botRes.code,200);assert.equal(calls.length,0);
+
+  const denied=response();await todayStats({method:'GET',query:{key:'salah'},headers:{host:'rigeel.id'}},denied);
+  assert.equal(denied.code,401);
+
+  calls=[];
+  mock(()=>json([{result:['KONFIRMASI_DISINI','12']}]));
+  const okJson=response();await todayStats({method:'GET',query:{key:'rahasia-stats',format:'json'},headers:{host:'rigeel.id'}},okJson);
+  assert.equal(okJson.code,200);assert.equal(okJson.body.total,12);assert.equal(okJson.body.configured,true);
+  assert.deepEqual(okJson.body.links.map(l=>[l.slug,l.clicks]),[['KONFIRMASI_DISINI',12],['PERSYARATAN_RESMI',0]]);
+
+  const okHtml=response();await todayStats({method:'GET',query:{key:'rahasia-stats'},headers:{host:'rigeel.id'}},okHtml);
+  assert.equal(okHtml.code,200);assert.match(okHtml.body,/Statistik Hari Ini/);assert.match(okHtml.body,/KONFIRMASI_DISINI/);
+ }finally{
+  delete process.env.STATIC_LINKS;delete process.env.UPSTASH_REDIS_REST_URL;delete process.env.UPSTASH_REDIS_REST_TOKEN;delete process.env.STATS_KEY;
+ }
 });

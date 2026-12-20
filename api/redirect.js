@@ -30,6 +30,7 @@ function escapeHtml(str) {
 import { configured, findLink, recordClick, fail, verifyPassword } from '../lib/db.js';
 import { normalizeSlug, normalizeUrl, linkState } from '../lib/validation.js';
 import { staticLink } from '../lib/static-links.js';
+import { recordDailyClick } from '../lib/daily-stats.js';
 function renderPreviewHtml({ shortUrl, destination, title, description, imageUrl }) {
   return `<!DOCTYPE html>
 <html lang="id">
@@ -83,6 +84,9 @@ export default async function handler(req, res) {
           description: pinned.og_description,
           imageUrl
         }));
+      }
+      if (!isSocialBot(userAgent) && req.method !== 'HEAD') {
+        try { await recordDailyClick(cleanSlug); } catch (error) { console.error('Daily click tracking failed:', error.message); }
       }
       res.writeHead(307, { Location: pinned.destination_url });
       return res.end();
