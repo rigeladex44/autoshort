@@ -29,7 +29,37 @@ function escapeHtml(str) {
 
 import { configured, findLink, recordClick, fail, verifyPassword } from '../lib/db.js';
 import { normalizeSlug, normalizeUrl, linkState } from '../lib/validation.js';
-import { staticDestination } from '../lib/static-links.js';
+import { staticLink } from '../lib/static-links.js';
+function renderPreviewHtml({ shortUrl, destination, title, description, imageUrl }) {
+  return `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <title>${escapeHtml(title)}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  
+  <!-- Open Graph / WhatsApp / Facebook Preview -->
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="${escapeHtml(shortUrl)}">
+  <meta property="og:title" content="${escapeHtml(title)}">
+  <meta property="og:description" content="${escapeHtml(description)}">
+  ${imageUrl ? `<meta property="og:image" content="${escapeHtml(imageUrl)}">` : ''}
+
+  <!-- Twitter Preview -->
+  <meta name="twitter:card" content="${imageUrl ? 'summary_large_image' : 'summary'}">
+  <meta name="twitter:title" content="${escapeHtml(title)}">
+  <meta name="twitter:description" content="${escapeHtml(description)}">
+  ${imageUrl ? `<meta name="twitter:image" content="${escapeHtml(imageUrl)}">` : ''}
+
+  <!-- Automatic Redirect -->
+  <meta http-equiv="refresh" content="0; url=${escapeHtml(destination)}">
+</head>
+<body style="font-family:sans-serif; background:#090d16; color:#fff; text-align:center; padding:50px 20px;">
+  <p>Mengalihkan Anda ke <a href="${escapeHtml(destination)}" style="color:#38bdf8;">${escapeHtml(destination)}</a>...</p>
+
+</body>
+</html>`;
+}
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (!['GET', 'POST', 'HEAD'].includes(req.method)) return res.status(405).end();
@@ -38,10 +68,23 @@ export default async function handler(req, res) {
     try { cleanSlug = normalizeSlug(req.query.slug); } catch { return res.status(400).send('Slug tidak valid.'); }
     const fallback = (flag = '') => { res.writeHead(302, { Location: `/redirect.html?slug=${encodeURIComponent(cleanSlug)}${req.query.src === 'qr' ? '&src=qr' : ''}${flag}` }); return res.end(); };
     // Emergency static links are served without any database request.
-    const pinned = staticDestination(cleanSlug);
+    const pinned = staticLink(cleanSlug);
     if (pinned) {
-      if (req.method === 'POST') return res.status(200).json({ destination_url: pinned });
-      res.writeHead(307, { Location: pinned });
+      if (req.method === 'POST') return res.status(200).json({ destination_url: pinned.destination_url });
+      const userAgent = req.headers['user-agent'] || '';
+      if (isSocialBot(userAgent) && (pinned.og_title || pinned.og_description || pinned.og_image)) {
+        const host = String(req.headers['host'] || '').replace(/^https?:\/\//, '').replace(/\/$/, '');
+        const imageUrl = pinned.og_image.startsWith('/') ? `https://${host}${pinned.og_image}` : pinned.og_image;
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        return res.status(200).send(renderPreviewHtml({
+          shortUrl: `https://${host}/${cleanSlug}`,
+          destination: pinned.destination_url,
+          title: pinned.og_title || cleanSlug,
+          description: pinned.og_description,
+          imageUrl
+        }));
+      }
+      res.writeHead(307, { Location: pinned.destination_url });
       return res.end();
     }
     if (!configured()) return fallback();
@@ -78,34 +121,13 @@ export default async function handler(req, res) {
       // If social bot (WhatsApp, Telegram, Facebook, etc.), return HTML with OpenGraph tags
       if (isSocialBot(userAgent)) {
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        return res.status(200).send(`<!DOCTYPE html>
-<html lang="id">
-<head>
-  <meta charset="utf-8">
-  <title>${escapeHtml(previewTitle)}</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  
-  <!-- Open Graph / WhatsApp / Facebook Preview -->
-  <meta property="og:type" content="website">
-  <meta property="og:url" content="${escapeHtml(shortUrl)}">
-  <meta property="og:title" content="${escapeHtml(previewTitle)}">
-  <meta property="og:description" content="${escapeHtml(previewDesc)}">
-  ${previewImageUrl ? `<meta property="og:image" content="${escapeHtml(previewImageUrl)}">` : ''}
-
-  <!-- Twitter Preview -->
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="${escapeHtml(previewTitle)}">
-  <meta name="twitter:description" content="${escapeHtml(previewDesc)}">
-  ${previewImageUrl ? `<meta name="twitter:image" content="${escapeHtml(previewImageUrl)}">` : ''}
-
-  <!-- Automatic Redirect -->
-  <meta http-equiv="refresh" content="0; url=${escapeHtml(link.destination_url)}">
-</head>
-<body style="font-family:sans-serif; background:#090d16; color:#fff; text-align:center; padding:50px 20px;">
-  <p>Mengalihkan Anda ke <a href="${escapeHtml(link.destination_url)}" style="color:#38bdf8;">${escapeHtml(link.destination_url)}</a>...</p>
-
-</body>
-</html>`);
+        return res.status(200).send(renderPreviewHtml({
+          shortUrl,
+          destination: link.destination_url,
+          title: previewTitle,
+          description: previewDesc,
+          imageUrl: previewImageUrl
+        }));
       }
 
 

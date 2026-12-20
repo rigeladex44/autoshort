@@ -458,3 +458,20 @@ test('static emergency links redirect without any database request; database out
   const unsafe=response();await redirect(req('GET',null,{slug:'bad'}),unsafe);assert.notEqual(unsafe.headers.location,'javascript:alert(1)');
  }finally{delete process.env.STATIC_LINKS;}
 });
+
+test('static emergency links serve OpenGraph preview to social bots and 307 to browsers without DB calls', async()=>{
+ process.env.STATIC_LINKS=JSON.stringify({
+  KONFIRMASI_DISINI:{url:'https://example.com/target',title:'Konfirmasi <Resmi>',description:'Cek sekarang',image:'/assets/brand/autoshort-logo.png'}
+ });
+ try{
+  mock(()=>json({message:'exceed_egress_quota'},402));
+  const browserRes=response();await redirect(req('GET',null,{slug:'KONFIRMASI_DISINI'}),browserRes);
+  assert.equal(browserRes.code,307);assert.equal(browserRes.headers.location,'https://example.com/target');assert.equal(calls.length,0);
+  const botReq=req('GET',null,{slug:'KONFIRMASI_DISINI'});botReq.headers['user-agent']='WhatsApp/2.23';botReq.headers.host='rigeel.id';
+  const botRes=response();await redirect(botReq,botRes);
+  assert.equal(botRes.code,200);assert.equal(calls.length,0);
+  assert.match(botRes.body,/property="og:title" content="Konfirmasi &lt;Resmi&gt;"/);
+  assert.match(botRes.body,/property="og:description" content="Cek sekarang"/);
+  assert.match(botRes.body,/property="og:image" content="https:\/\/rigeel\.id\/assets\/brand\/autoshort-logo\.png"/);
+ }finally{delete process.env.STATIC_LINKS;}
+});
