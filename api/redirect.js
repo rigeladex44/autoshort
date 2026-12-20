@@ -29,6 +29,7 @@ function escapeHtml(str) {
 
 import { configured, findLink, recordClick, fail, verifyPassword } from '../lib/db.js';
 import { normalizeSlug, normalizeUrl, linkState } from '../lib/validation.js';
+import { staticDestination } from '../lib/static-links.js';
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (!['GET', 'POST', 'HEAD'].includes(req.method)) return res.status(405).end();
@@ -36,8 +37,21 @@ export default async function handler(req, res) {
     let cleanSlug;
     try { cleanSlug = normalizeSlug(req.query.slug); } catch { return res.status(400).send('Slug tidak valid.'); }
     const fallback = (flag = '') => { res.writeHead(302, { Location: `/redirect.html?slug=${encodeURIComponent(cleanSlug)}${req.query.src === 'qr' ? '&src=qr' : ''}${flag}` }); return res.end(); };
+    // Emergency static links are served without any database request.
+    const pinned = staticDestination(cleanSlug);
+    if (pinned) {
+      if (req.method === 'POST') return res.status(200).json({ destination_url: pinned });
+      res.writeHead(307, { Location: pinned });
+      return res.end();
+    }
     if (!configured()) return fallback();
-    const link = await findLink(cleanSlug,req.headers.host);
+    let link;
+    try { link = await findLink(cleanSlug,req.headers.host); }
+    catch (error) {
+      console.error('Link lookup failed for slug', cleanSlug, error.message);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.status(503).send('<!DOCTYPE html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tautan sementara tidak tersedia</title><body style="font-family:sans-serif;text-align:center;padding:60px 20px"><h1>Tautan sementara tidak tersedia</h1><p>Layanan sedang mengalami gangguan. Silakan coba lagi nanti.</p></body></html>');
+    }
     if (!link) return fallback('&missing=true');
     const state = linkState(link);
     if (state === 'paused' || state === 'expired') return fallback(`&${state}=true`);

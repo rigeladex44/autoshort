@@ -446,3 +446,15 @@ test('config preserves a verified personal default with user-scoped settings and
  const out=response();await config(request,out);assert.equal(out.code,200);assert.equal(out.body.customDomain,'private.example');assert.equal(out.body.platformDomain,'shared.example');
  assert.equal(calls.filter(c=>c.url.includes('app_settings?')).length,1);assert.equal(calls.find(c=>c.url.includes('user_settings?')).options.headers.Authorization,'Bearer header.payload.signature');
 });
+
+test('static emergency links redirect without any database request; database outage returns friendly 503', async()=>{
+ process.env.STATIC_LINKS=JSON.stringify({PromoVIP:'example.com/promo',bad:'javascript:alert(1)'});
+ try{
+  mock(()=>json({message:'exceed_egress_quota'},402));
+  const out=response();await redirect(req('GET',null,{slug:'PromoVIP'}),out);
+  assert.equal(out.code,307);assert.equal(out.headers.location,'https://example.com/promo');assert.equal(calls.length,0);
+  const post=response();await redirect(req('POST',{},{slug:'PromoVIP'}),post);assert.equal(post.body.destination_url,'https://example.com/promo');assert.equal(calls.length,0);
+  const lower=response();await redirect(req('GET',null,{slug:'promovip'}),lower);assert.equal(lower.code,503);assert.match(String(lower.body),/sementara tidak tersedia/);
+  const unsafe=response();await redirect(req('GET',null,{slug:'bad'}),unsafe);assert.notEqual(unsafe.headers.location,'javascript:alert(1)');
+ }finally{delete process.env.STATIC_LINKS;}
+});
